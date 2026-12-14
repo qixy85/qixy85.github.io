@@ -38,7 +38,7 @@
 <body>
 <div class="wrap">
   <h1>Excel 按行拆分</h1>
-  <div class="sub">上传一个多 sheet 的 Excel,按行拆分为多个文件(每个 sheet 保留表头 + 一行),格式样式原样保留,以第 1 个 sheet 的 H 列命名,打包成 zip 下载。文件只在本机处理,不上传服务器。</div>
+  <div class="sub">上传多 sheet 的 Excel(.xlsx / .xls),按行拆分为多个文件(每个 sheet 保留表头 + 一行),格式样式原样保留,以第 1 个 sheet 的 H 列命名,打包成 zip 下载。文件只在本机处理,不上传网络。</div>
 
   <div class="card">
     <div id="drop">
@@ -46,7 +46,7 @@
       点击选择或拖拽 Excel 文件到此处
       <div class="tip">仅支持 .xlsx 格式</div>
     </div>
-    <input type="file" id="fileInput" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+    <input type="file" id="fileInput" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel">
 
     <div class="fileInfo" id="fileInfo"></div>
 
@@ -69,7 +69,11 @@
       1. 每个 sheet 的数据行按第 1 个 sheet 的行数拆分,拆出的文件保留全部 sheet 结构<br>
       2. 每个 sheet 只保留表头(默认第 1 行)+ 对应的一行数据,样式/字体/边框/列宽不变<br>
       3. 文件名取自第 1 个 sheet 对应数据行的 <kbd>H</kbd> 列内容<br>
-      4. 拆分结果打包为一个 zip 自动下载
+      4. 拆分结果打包为一个 zip 自动下载<br>
+      <br>
+      <b>格式说明</b><br>
+      · <kbd>.xlsx</kbd> 直接拆分,无需其他操作<br>
+      · <kbd>.xls</kbd> 老格式需先双击「启动Excel拆分.command」运行本地转换服务(用 LibreOffice 保真转换)
     </div>
   </div>
 </div>
@@ -382,8 +386,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   });
 
   function pickFile(f) {
-    if (!/\.xlsx$/i.test(f.name)) {
-      setMsg('请选择 .xlsx 格式的文件(.xls 老格式不支持)');
+    if (!/\.(xlsx|xls)$/i.test(f.name)) {
+      setMsg('请选择 .xlsx 或 .xls 格式的文件');
       return;
     }
     currentFile = f;
@@ -395,6 +399,51 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     progFill.style.width = '0%';
   }
 
+  var CONVERT_BASE = 'http://127.0.0.1:8765';
+
+  async function isOleFile(file) {
+    if (!/\.xls$/i.test(file.name)) return false;
+    try {
+      var head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+      return head[0] === 0xD0 && head[1] === 0xCF && head[2] === 0x11 && head[3] === 0xE0;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  async function fetchWithTimeout(url, opts, ms) {
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, ms);
+    try {
+      return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function convertXls(file, onStatus) {
+    onStatus('正在准备 .xls 转换...');
+    var health = null;
+    try {
+      var hr = await fetchWithTimeout(CONVERT_BASE + '/health', {}, 2500);
+      if (hr.ok) health = await hr.json();
+    } catch (e) {}
+    if (!health || !health.ok) {
+      throw new Error('拆分 .xls 需要本地转换服务。请先双击「启动Excel拆分.command」启动服务,再重新点击拆分');
+    }
+    if (!health.soffice) {
+      throw new Error('未检测到 LibreOffice,无法转换 .xls。请安装 LibreOffice,或把文件另存为 .xlsx 后重试');
+    }
+    onStatus('正在转换 .xls 到 .xlsx(样式会完整保留)...');
+    var resp = await fetchWithTimeout(CONVERT_BASE + '/convert', { method: 'POST', body: file }, 180000);
+    if (!resp.ok) {
+      var err = {};
+      try { err = await resp.json(); } catch (e) {}
+      throw new Error(err.error || '转换失败,请重试');
+    }
+    return await resp.arrayBuffer();
+  }
+
   go.addEventListener('click', async function () {
     if (!currentFile) return;
     go.disabled = true;
@@ -402,7 +451,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     progText.textContent = '正在读取文件...';
     setMsg('');
     try {
-      var buf = await currentFile.arrayBuffer();
+      var buf;
+      if (await isOleFile(currentFile)) {
+        buf = await convertXls(currentFile, function (t) { progText.textContent = t; });
+      } else {
+        buf = await currentFile.arrayBuffer();
+      }
       var headerRows = parseInt(hdr.value, 10);
       if (isNaN(headerRows) || headerRows < 0) headerRows = 1;
 
